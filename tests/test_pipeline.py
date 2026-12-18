@@ -190,7 +190,8 @@ class WorkflowTestCase(unittest.TestCase):
             cv_dir=os.path.join(root, "data", "cvs"),
             records_dir=os.path.join(root, "data", "extracted"),
             reports_dir=os.path.join(root, "data", "reports"),
-            summary_path=os.path.join(root, "data", "last_run.json"))
+            summary_path=os.path.join(root, "data", "last_run.json"),
+            db_path=os.path.join(root, "data", "screening.db"))
         os.makedirs(self.paths.job_dir)
         for job in self.jobs:
             with open(os.path.join(self.paths.job_dir, f"{job['job_id']}.json"), "w") as f:

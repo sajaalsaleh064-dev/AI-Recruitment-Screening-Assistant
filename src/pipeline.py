@@ -11,7 +11,10 @@ One call to run_screening() does a complete screening run:
     3. AI extraction                   candidate information for every stored
                                        CV that does not have it yet (Ollama)
     4. Matching and ranking            one report per job
-    5. Run summary                     counts, skipped files and problems
+    5. Save the results                JSON + CSV report per job, and every job,
+                                       candidate and result in SQLite
+                                       (src/storage.py) for the interface
+    6. Run summary                     counts, skipped files and problems
 
 Safety rules of the workflow:
     - One bad email, file or CV never stops the run. The problem is logged,
@@ -32,6 +35,7 @@ Run:  python main.py            (or: python -m src.pipeline)
 import json
 import logging
 import os
+import sqlite3
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
@@ -43,6 +47,7 @@ from src.job_description import JobDescriptionError, job_for_email, load_jobs
 from src.ollama_client import OllamaError, check_ollama, generate_json
 from src.ranking import (NEEDS_REVIEW, NOT_QUALIFIED, QUALIFIED, format_report,
                          rank_candidates, save_report, save_report_csv)
+from src.storage import latest_per_candidate, save_screening
 from src.text_extractor import build_cv_record, load_cv_records, save_cv_record
 
 logger = logging.getLogger(__name__)
@@ -57,6 +62,7 @@ class WorkflowPaths:
     records_dir: str = config.EXTRACTED_DIR
     reports_dir: str = config.REPORTS_DIR
     summary_path: str = config.RUN_SUMMARY_PATH
+    db_path: str = config.DB_PATH
 
 
 @dataclass
@@ -76,6 +82,7 @@ class RunSummary:
     ai: dict = field(default_factory=lambda: {"status": "not run", "message": "",
                                               "analysed": 0, "failed": 0})
     stored_cvs: int = 0
+    older_cvs_replaced: int = 0
     reports: dict = field(default_factory=dict)
     unassigned_cvs: list = field(default_factory=list)
     issues: list = field(default_factory=list)
@@ -267,8 +274,13 @@ def screen_jobs(jobs, records, summary, paths, match_fn=None, embedder=None,
     reports = {}
 
     for job in jobs:
+        # One candidate per job: a newer CV from the same person replaces
+        # the older one instead of creating a second candidate.
+        job_records, older = latest_per_candidate(
+            [r for r in records if r.get("job_id") == job["job_id"]])
+        summary.older_cvs_replaced += len(older)
         outcomes = []
-        for record in (r for r in records if r.get("job_id") == job["job_id"]):
+        for record in job_records:
             try:
                 outcomes.append(match_fn(job, record, embedder))
             except Exception as e:
@@ -285,6 +297,11 @@ def screen_jobs(jobs, records, summary, paths, match_fn=None, embedder=None,
         except OSError as e:  # e.g. the CSV is open in Excel
             csv_path = None
             summary.add_issue("saving", f"{job['job_id']}.csv", str(e))
+        try:
+            in_database = save_screening(job, job_records, report, paths.db_path)
+        except sqlite3.Error as e:
+            in_database = 0
+            summary.add_issue("saving", paths.db_path, f"Database error: {e}")
         reports[job["job_id"]] = report
         summary.reports[job["job_id"]] = {
             "job_title": job.get("job_title"), "path": path,
@@ -294,6 +311,7 @@ def screen_jobs(jobs, records, summary, paths, match_fn=None, embedder=None,
             "not_qualified": len(report["not_qualified"]),
             "shortlisted": len(report["shortlist"]),
             "csv_path": csv_path,
+            "stored_in_database": in_database,
         }
 
     for record in records:
@@ -384,7 +402,8 @@ def format_run_summary(summary):
              f"skipped, {s.files_skipped} skipped/invalid, {s.unreadable_cvs} unreadable",
              f"AI extraction     : {s.ai['status']} - {s.ai['analysed']} analysed, "
              f"{s.ai['failed']} failed" + _note(s.ai["message"]),
-             f"CVs in the system : {s.stored_cvs}"]
+             f"CVs in the system : {s.stored_cvs} ({s.older_cvs_replaced} older CV(s) "
+             "replaced by a newer one from the same candidate)"]
     for job_id, r in s.reports.items():
         lines.append(f"\n{r['job_title']} ({job_id}): {r['candidates']} candidate(s) -> "
                      f"{r['qualified']} {QUALIFIED.lower()}, "
@@ -394,6 +413,8 @@ def format_run_summary(summary):
         lines.append(f"  Report: {r['path']}")
         if r.get("csv_path"):
             lines.append(f"  Table : {r['csv_path']}")
+    if s.reports:
+        lines.append(f"\nAll results are stored in the database: {config.DB_PATH}")
     if s.unassigned_cvs:
         lines.append(f"\n{len(s.unassigned_cvs)} CV(s) not linked to an open job "
                      "(HR must choose the job):")

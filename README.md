@@ -55,6 +55,7 @@ src/
   ai_extraction.py          prompts, JSON validation, grounding check
   matching.py               embeddings, cosine similarity, matching rules
   ranking.py                Must-Have filtering, scoring, ranking, report
+  storage.py                SQLite database: jobs, candidates, results, HR decisions
   pipeline.py               automated workflow: all steps joined, job linking,
                             duplicate CVs, error handling, run summary
 tests/
@@ -125,7 +126,10 @@ One run of the automated workflow (`src/pipeline.py`):
    that has not been analysed yet.
 4. **Matches and ranks** the candidates of each job and saves one report per
    job in `data/output/reports/<job_id>.json`.
-5. **Saves a run summary** in `data/output/last_run.json` and prints it.
+5. **Saves the results**: a JSON and CSV report per job, and every job,
+   candidate and requirement result in the SQLite database
+   `data/output/screening.db` (see "Saved results" below).
+6. **Saves a run summary** in `data/output/last_run.json` and prints it.
 
 ### Linking a CV to the right job
 
@@ -183,6 +187,7 @@ Each step can also be run on its own:
 | `python -m src.matching` | Requirement-by-requirement results |
 | `python -m src.ranking` | Must-Have filtering and ranking report |
 | `python -m src.pipeline` | The automated workflow (same as `python main.py`) |
+| `python -m src.storage` | Show the jobs and candidates stored in the database |
 
 An email counts as an application when it has a PDF or DOCX attachment and
 mentions an application-related word. The Gmail search itself is set by
@@ -259,6 +264,29 @@ Must-Have weighs twice an optional requirement.
     missing Must-Haves...), built with pandas (`ranking.candidates_table`) and
     ready for Excel or the user interface.
 
+## Saved results
+
+Everything the user interface needs is kept in one SQLite file,
+`data/output/screening.db` (set with `DB_PATH`), managed by `src/storage.py`:
+
+| Table | One row per | Contents |
+|---|---|---|
+| `jobs` | job | title, requirements (Must-Have and Preferred) |
+| `candidates` | candidate per job | name, email, phones, Gmail message, **original CV file**, extracted information, group, rank, scores, shortlist, HR decision and note |
+| `match_results` | candidate per requirement | status, explanation, evidence lines from the CV, similarity, method |
+
+- **No duplicate candidates**: a candidate is identified by the job plus the
+  sender's email (or the CV fingerprint when there is no email). Screening
+  again updates the existing row, and a newer CV from the same person for the
+  same job replaces the older one instead of adding a second candidate.
+- **HR's decision** (`shortlist`, `review_later`, `reject`, default `pending`)
+  is kept when the candidates are screened again.
+- Reading functions for the API and the interface: `list_jobs`,
+  `get_candidates` (filter by group or shortlist), `get_candidate` (with every
+  result and its evidence), `candidates_dataframe` (pandas), `statistics`,
+  and `set_hr_decision`.
+- `python -m src.storage` prints what is stored.
+
 ## Protection against invented information
 
 - The LLM only extracts; scoring is done by rules and embeddings.
@@ -274,7 +302,7 @@ Must-Have weighs twice an optional requirement.
 python -m unittest discover -s tests -p "test_*.py"
 ```
 
-220 tests covering the automated workflow, final matching against two job
+236 tests covering the automated workflow, saving and loading results, final matching against two job
 descriptions, filtering, ranking and the shortlist, email processing, attachment download (PDF and DOCX), text
 extraction, job description handling, JSON validation, AI extraction, rule
 based matching, embeddings, cosine similarity, Must-Have filtering and

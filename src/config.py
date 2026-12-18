@@ -50,6 +50,8 @@ REPORT_PATH = os.getenv("REPORT_PATH", "data/output/screening_report.json")
 REPORTS_DIR = os.getenv("REPORTS_DIR", "data/output/reports")
 # ... and a summary of the last run (counts, skipped files, errors).
 RUN_SUMMARY_PATH = os.getenv("RUN_SUMMARY_PATH", "data/output/last_run.json")
+# SQLite database with all jobs, candidates and results (for the interface).
+DB_PATH = os.getenv("DB_PATH", "data/output/screening.db")
 # How many emails one run reads from Gmail at most.
 MAX_EMAILS_PER_RUN = int(os.getenv("MAX_EMAILS_PER_RUN", "50"))
 
