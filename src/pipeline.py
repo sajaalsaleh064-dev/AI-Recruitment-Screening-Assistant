@@ -42,7 +42,7 @@ from src.email_processor import fetch_new_application_emails, mark_processed
 from src.job_description import JobDescriptionError, job_for_email, load_jobs
 from src.ollama_client import OllamaError, check_ollama, generate_json
 from src.ranking import (NEEDS_REVIEW, NOT_QUALIFIED, QUALIFIED, format_report,
-                         rank_candidates, save_report)
+                         rank_candidates, save_report, save_report_csv)
 from src.text_extractor import build_cv_record, load_cv_records, save_cv_record
 
 logger = logging.getLogger(__name__)
@@ -257,7 +257,8 @@ def _link_old_records(records, jobs, paths):
             logger.warning("Could not update %s: %s", record.get("cv_file"), e)
 
 
-def screen_jobs(jobs, records, summary, paths, match_fn=None, embedder=None):
+def screen_jobs(jobs, records, summary, paths, match_fn=None, embedder=None,
+                shortlist_size=config.SHORTLIST_SIZE):
     """Compare every CV with its job, then rank and save one report per job."""
     if match_fn is None:
         from src.matching import match_candidate as match_fn
@@ -275,9 +276,15 @@ def screen_jobs(jobs, records, summary, paths, match_fn=None, embedder=None):
                 summary.add_issue("matching", record.get("original_filename"),
                                   f"{type(e).__name__}: {e}")
                 outcomes.append(_failed_outcome(job, record, e))
-        report = rank_candidates(outcomes, job.get("job_title"))
+        report = rank_candidates(outcomes, job.get("job_title"), shortlist_size, job)
         report["job_id"] = job["job_id"]
         path = save_report(report, os.path.join(paths.reports_dir, f"{job['job_id']}.json"))
+        try:
+            csv_path = save_report_csv(report, os.path.join(paths.reports_dir,
+                                                            f"{job['job_id']}.csv"))
+        except OSError as e:  # e.g. the CSV is open in Excel
+            csv_path = None
+            summary.add_issue("saving", f"{job['job_id']}.csv", str(e))
         reports[job["job_id"]] = report
         summary.reports[job["job_id"]] = {
             "job_title": job.get("job_title"), "path": path,
@@ -285,6 +292,8 @@ def screen_jobs(jobs, records, summary, paths, match_fn=None, embedder=None):
             "qualified": len(report["qualified"]),
             "needs_review": len(report["needs_review"]),
             "not_qualified": len(report["not_qualified"]),
+            "shortlisted": len(report["shortlist"]),
+            "csv_path": csv_path,
         }
 
     for record in records:
@@ -315,7 +324,7 @@ def save_run_summary(summary, path):
 
 def run_screening(use_gmail=True, max_emails=config.MAX_EMAILS_PER_RUN, service=None,
                   llm=generate_json, check_llm=check_ollama, match_fn=None,
-                  embedder=None, paths=None):
+                  embedder=None, paths=None, shortlist_size=config.SHORTLIST_SIZE):
     """Run the complete screening workflow once. Returns (summary, reports).
 
     Every argument has a sensible default; they exist so the tests can swap
@@ -351,7 +360,8 @@ def run_screening(use_gmail=True, max_emails=config.MAX_EMAILS_PER_RUN, service=
     records = load_cv_records(paths.records_dir)
     summary.stored_cvs = len(records)
     analyse_new_cvs(records, summary, paths, llm=llm, check_llm=check_llm)
-    reports = screen_jobs(jobs, records, summary, paths, match_fn, embedder)
+    reports = screen_jobs(jobs, records, summary, paths, match_fn, embedder,
+                          shortlist_size)
 
     summary.finished_at = _now()
     save_run_summary(summary, paths.summary_path)
@@ -380,7 +390,10 @@ def format_run_summary(summary):
                      f"{r['qualified']} {QUALIFIED.lower()}, "
                      f"{r['needs_review']} {NEEDS_REVIEW.lower()}, "
                      f"{r['not_qualified']} {NOT_QUALIFIED.lower()}")
+        lines.append(f"  Shortlist: {r.get('shortlisted', 0)} candidate(s)")
         lines.append(f"  Report: {r['path']}")
+        if r.get("csv_path"):
+            lines.append(f"  Table : {r['csv_path']}")
     if s.unassigned_cvs:
         lines.append(f"\n{len(s.unassigned_cvs)} CV(s) not linked to an open job "
                      "(HR must choose the job):")

@@ -112,6 +112,7 @@ python main.py                    # collect new CVs from Gmail and screen them
 python main.py --offline          # screen the CVs already stored, no Gmail
 python main.py --max-emails 20    # read at most 20 new emails this run
 python main.py --details          # also print the evidence per candidate
+python main.py --top 10           # shortlist the best 10 (default 20, 0 = all)
 ```
 
 One run of the automated workflow (`src/pipeline.py`):
@@ -230,14 +231,33 @@ Each requirement is evaluated separately, and the finalised matching adds:
 
 Candidates are then placed in three groups:
 
-1. **Meets all Must-Have requirements** - ranked by score, best first.
-2. **Needs further review** - a Must-Have is only partially met, or the CV
-   could not be read automatically.
+1. **Meets all Must-Have requirements** - ranked best first (see below).
+2. **Needs further review** - a Must-Have is only partially met, could not be
+   checked automatically, or the CV could not be read.
 3. **Does not meet one or more Must-Have requirements** - kept in the report
-   with the reasons; not rejected automatically.
+   with the reasons, the fewest missing Must-Haves first; not rejected
+   automatically.
 
 Score (0-100): Meets = 1 point, Partially = 0.5, Does Not Meet = 0, and a
 Must-Have weighs twice an optional requirement.
+
+### Filtering and ranking
+
+- Must-Have and Preferred (optional) requirements are kept apart: the report
+  lists both, and every candidate shows e.g. `must_haves_met 5/5` and
+  `preferred_met 2/3`.
+- Qualified candidates all meet every Must-Have, so they are ranked by the
+  remaining requirements: the **Preferred score** (0-100, Preferred only),
+  then the overall score.
+- The best qualified candidates form the **shortlist**: Top 20 by default,
+  set with `SHORTLIST_SIZE` in `.env` or `python main.py --top N`
+  (0 = all qualified candidates).
+- Every job gets two files in `data/output/reports/`:
+  - `<job_id>.json`: the full report with every result and its evidence
+    (loaded back with `ranking.load_report`);
+  - `<job_id>.csv`: one row per candidate (group, rank, shortlisted, scores,
+    missing Must-Haves...), built with pandas (`ranking.candidates_table`) and
+    ready for Excel or the user interface.
 
 ## Protection against invented information
 
@@ -254,8 +274,8 @@ Must-Have weighs twice an optional requirement.
 python -m unittest discover -s tests -p "test_*.py"
 ```
 
-201 tests covering the automated workflow, final matching against two job
-descriptions, email processing, attachment download (PDF and DOCX), text
+220 tests covering the automated workflow, final matching against two job
+descriptions, filtering, ranking and the shortlist, email processing, attachment download (PDF and DOCX), text
 extraction, job description handling, JSON validation, AI extraction, rule
 based matching, embeddings, cosine similarity, Must-Have filtering and
 ranking. They use a fake Gmail service, a fake LLM and temporary folders, so they need neither

@@ -42,6 +42,8 @@ SIMILARITY_PARTIAL = float(os.getenv("SIMILARITY_PARTIAL", "0.35"))
 SIMILARITY_RELEVANT = float(os.getenv("SIMILARITY_RELEVANT", "0.40"))
 # In the overall score a Must-Have counts this many times an optional requirement.
 MUST_HAVE_WEIGHT = float(os.getenv("MUST_HAVE_WEIGHT", "2"))
+# How many of the best qualified candidates are put on the shortlist.
+SHORTLIST_SIZE = int(os.getenv("SHORTLIST_SIZE", "20"))
 # Where the final screening report is saved (ignored by git).
 REPORT_PATH = os.getenv("REPORT_PATH", "data/output/screening_report.json")
 # The automated workflow saves one report per job here (<job_id>.json) ...

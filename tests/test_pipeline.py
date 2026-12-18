@@ -264,6 +264,9 @@ class FullWorkflowTests(WorkflowTestCase):
             path = os.path.join(self.paths.reports_dir, f"{job_id}.json")
             with open(path) as f:
                 self.assertEqual(json.load(f)["job_id"], job_id)
+            self.assertTrue(os.path.exists(
+                os.path.join(self.paths.reports_dir, f"{job_id}.csv")))
+        self.assertEqual(summary.reports["python-developer"]["shortlisted"], 1)
         with open(self.paths.summary_path) as f:
             saved = json.load(f)
         self.assertEqual(saved["cvs_saved"], 2)
