@@ -1,121 +1,56 @@
 """AI Recruitment Screening Assistant - main program.
 
-Full workflow (Steps 2-9):
-    Gmail -> application email -> CV attachment -> CV file -> extracted CV text
-          -> structured candidate information (local LLM through Ollama)
+Runs the automated screening workflow (src/pipeline.py) once:
+    Gmail -> application emails -> CV files (PDF/DOCX) -> CV text
+          -> link each CV to its job -> candidate information (local LLM)
           -> comparison with the job requirements (rules + embeddings)
-          -> Must-Have filtering and ranking -> report for HR
+          -> Must-Have filtering and ranking -> one report per job for HR
 
-The report is a recommendation for HR to review. It never rejects anyone.
+The reports are recommendations for HR to review. Nobody is rejected.
 
-Run:  python main.py
+Run:
+    python main.py                    collect new CVs from Gmail and screen
+    python main.py --offline          screen the CVs already stored (no Gmail)
+    python main.py --max-emails 20    read at most 20 new emails
+    python main.py --details          also print the evidence per candidate
 """
+import argparse
 import logging
 
-from src.ai_extraction import analyse_stored_cvs, format_cv_info
-from src.attachment_downloader import save_cv_attachments
-from src.email_processor import fetch_new_application_emails, mark_processed
-from src.gmail_client import GmailAuthError, get_gmail_service
-from src.job_description import JobDescriptionError, load_job
-from src.ollama_client import OllamaError, check_ollama
-from src.ranking import format_report, save_report, screen_candidates
-from src.text_extractor import build_cv_record, load_cv_records, save_cv_record
-
-logger = logging.getLogger(__name__)
+from src.config import MAX_EMAILS_PER_RUN
+from src.pipeline import format_run_summary, run_screening
+from src.ranking import format_report
 
 
-def process_email(service, email):
-    """Download the CVs of one email, extract their text and store the records.
-
-    The email is marked as processed only after at least one CV record has
-    been stored. If nothing could be saved (for example a download error),
-    it stays unmarked and is tried again on the next run.
-    """
-    records = []
-    for download in save_cv_attachments(service, email):
-        if download["status"] != "saved":
-            logger.info("%s -> %s: %s", download["filename"],
-                        download["status"], download["reason"])
-            continue
-        record = build_cv_record(download)
-        record["record_file"] = save_cv_record(record)
-        records.append(record)
-
-    if records:
-        mark_processed(email["message_id"])
-    else:
-        logger.warning("No CV stored for message %s; it will be retried next run",
-                       email["message_id"])
-    return records
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(description="Screen job applications from Gmail.")
+    parser.add_argument("--offline", action="store_true",
+                        help="do not read Gmail; screen the CVs already stored")
+    parser.add_argument("--max-emails", type=int, default=MAX_EMAILS_PER_RUN,
+                        help=f"most new emails to read (default {MAX_EMAILS_PER_RUN})")
+    parser.add_argument("--details", action="store_true",
+                        help="print the evidence of every candidate")
+    return parser.parse_args(argv)
 
 
-def collect_cvs_from_gmail(max_results=50):
-    """Run Steps 2-5 and return the stored CV records."""
-    service = get_gmail_service()
-    records = []
-    for email in fetch_new_application_emails(service, max_results=max_results):
-        records.extend(process_email(service, email))
-    return records
-
-
-def print_summary(records):
-    if not records:
-        print("\nNo new CVs to process.")
-        return
-    print(f"\nProcessed {len(records)} CV(s):")
-    for record in records:
-        candidate = record["candidate"]
-        extraction = record["extraction"]
-        print(f"\n--- {record['original_filename']} ---")
-        print(f"Candidate : {candidate['name_from_email']} <{candidate['email_from_email']}>")
-        print(f"Subject   : {record['email_subject']}")
-        print(f"Status    : {extraction['status']} ({extraction['reason']})")
-        print(f"Saved to  : {record['record_file']}")
-        if extraction["status"] != "ok":
-            print("            -> needs manual review by HR")
-
-
-def main():
+def setup_logging():
     logging.basicConfig(level=logging.INFO, format="[%(levelname)s] %(message)s")
     # Hide a harmless notice printed by Google's library.
     logging.getLogger("googleapiclient.discovery_cache").setLevel(logging.ERROR)
     # Hide the network and model-loading chatter of the AI libraries.
     for noisy in ("httpx", "sentence_transformers", "huggingface_hub"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
-    try:
-        print_summary(collect_cvs_from_gmail())
-    except GmailAuthError as e:
-        print(f"\nGmail login problem: {e}")
-        return
 
-    # Step 7: structured information for every stored CV not analysed yet.
-    try:
-        check_ollama()
-    except OllamaError as e:
-        print(f"\nAI extraction skipped: {e}")
-        return
-    print("\nCandidate information (extracted by the local LLM):")
-    for record in analyse_stored_cvs():
-        print(f"\n=== {record['original_filename']} ===")
-        if record.get("cv_info"):
-            print(format_cv_info(record["cv_info"]))
-        else:
-            print(record.get("cv_info_error")
-                  or "No readable text: needs manual review by HR")
 
-    # Steps 8-9: compare every stored CV with the job, then group and rank.
-    try:
-        job = load_job()
-    except JobDescriptionError as e:
-        print(f"\nMatching skipped: {e}")
-        return
-    records = load_cv_records()
-    if not records:
-        print("\nNo stored CVs to compare with the job yet.")
-        return
-    report = screen_candidates(job, records)
-    print("\n" + format_report(report))
-    print(f"\nFull report with all evidence saved to: {save_report(report)}")
+def main(argv=None):
+    args = parse_args(argv)
+    setup_logging()
+    summary, reports = run_screening(use_gmail=not args.offline,
+                                     max_emails=args.max_emails)
+    for report in reports.values():
+        print("\n" + format_report(report, details=args.details))
+    print("\n" + format_run_summary(summary))
+    print("\nFull reports with all evidence are in the files listed above.")
 
 
 if __name__ == "__main__":

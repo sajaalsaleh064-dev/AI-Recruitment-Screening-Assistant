@@ -19,7 +19,9 @@ Gmail (read-only)
   -> structured candidate info   src/ai_extraction.py  (Ollama, JSON output)
   -> requirement-by-requirement  src/matching.py       (rules + embeddings)
   -> Must-Have filter + ranking  src/ranking.py
-  -> report for HR               data/output/screening_report.json
+  -> one report per job for HR   data/output/reports/<job_id>.json
+
+All of it runs as one automated workflow:   src/pipeline.py  (python main.py)
 ```
 
 ## Technologies
@@ -35,12 +37,13 @@ Gmail (read-only)
 ## Project structure
 
 ```
-main.py                     runs the whole workflow
+main.py                     runs the whole workflow (command line options)
 requirements.txt
 .env.example                template for your .env
 job/
   job_description.txt       the job advert (free text)
   job_requirements.json     structured requirements, Must-Have or optional
+                            (one *.json file per open job)
 src/
   config.py                 loads settings from .env
   gmail_client.py           Gmail login (OAuth 2.0, read-only)
@@ -52,6 +55,8 @@ src/
   ai_extraction.py          prompts, JSON validation, grounding check
   matching.py               embeddings, cosine similarity, matching rules
   ranking.py                Must-Have filtering, scoring, ranking, report
+  pipeline.py               automated workflow: all steps joined, job linking,
+                            duplicate CVs, error handling, run summary
 tests/
   test_*.py                 automated tests (run offline)
   live_extraction_check.py  runs the real LLM on the sample data
@@ -103,11 +108,63 @@ only the `gmail.readonly` scope: it cannot send, delete or modify email.
 ## Usage
 
 ```powershell
-python main.py
+python main.py                    # collect new CVs from Gmail and screen them
+python main.py --offline          # screen the CVs already stored, no Gmail
+python main.py --max-emails 20    # read at most 20 new emails this run
+python main.py --details          # also print the evidence per candidate
 ```
 
-This finds new application emails, downloads and reads the CVs, extracts the
-candidate information, compares it with the job and prints the report.
+One run of the automated workflow (`src/pipeline.py`):
+
+1. **Loads the open jobs** - every `*.json` file in `job/` is one job.
+2. **Collects new CVs from Gmail** - for every new application email it links
+   the email to a job, downloads the PDF/DOCX files, skips CVs it has already
+   stored, extracts the text and stores a record in `data/output/extracted/`.
+3. **Extracts candidate information** with the local LLM for every stored CV
+   that has not been analysed yet.
+4. **Matches and ranks** the candidates of each job and saves one report per
+   job in `data/output/reports/<job_id>.json`.
+5. **Saves a run summary** in `data/output/last_run.json` and prints it.
+
+### Linking a CV to the right job
+
+Each job file may have a `job_id` and a list of `keywords`:
+
+```json
+{"job_id": "python-developer", "job_title": "Python Developer",
+ "keywords": ["python developer", "python engineer", "backend developer"],
+ "requirements": [...]}
+```
+
+The email subject is checked first, then the body, then the attachment names,
+for the job title or one of its keywords. If only one job is open, every
+application goes to it. If an email names no job or several jobs, the CV is
+stored but listed under "not linked to an open job" for HR to decide; the
+program never guesses.
+
+### No duplicates
+
+- **Emails**: processed message IDs are stored in `data/processed_ids.json`.
+- **CV files**: every CV gets a SHA-256 fingerprint of its content. The same
+  file for the same job (sent twice, or re-read after a retry) is stored once.
+- **AI extraction**: a CV that already has candidate information is not sent
+  to the LLM again.
+
+### Error handling
+
+One bad email, file or CV never stops the run; the problem is listed in the
+run summary instead.
+
+| Problem | What happens |
+|---|---|
+| Unsupported or corrupted attachment | Skipped and reported; the email is marked processed |
+| Network error while downloading | Email is *not* marked processed and is tried again next run |
+| Scanned / empty CV | Stored and placed in "Needs further review" |
+| Gmail login or API failure | Gmail step skipped; CVs already stored are still screened |
+| Ollama not running | CVs are kept; they are analysed on the next run when Ollama is back |
+| LLM error on one CV | That CV goes to manual review; the others continue |
+| Matching error on one CV | That CV goes to "Needs further review" with the error |
+| Broken job or record file | Skipped with a warning |
 
 Each step can also be run on its own:
 
@@ -124,12 +181,12 @@ Each step can also be run on its own:
 | `python -m src.ai_extraction cvs` | Extract information from stored CVs |
 | `python -m src.matching` | Requirement-by-requirement results |
 | `python -m src.ranking` | Must-Have filtering and ranking report |
+| `python -m src.pipeline` | The automated workflow (same as `python main.py`) |
 
 An email counts as an application when it has a PDF or DOCX attachment and
 mentions an application-related word. The Gmail search itself is set by
-`GMAIL_QUERY` in `.env`. Processed message IDs are stored in
-`data/processed_ids.json`, so an email is never processed twice; delete that
-file to process everything again.
+`GMAIL_QUERY` in `.env`. Delete `data/processed_ids.json` to read every email
+again (CVs already stored are still recognised as duplicates).
 
 ## How candidates are evaluated
 
@@ -178,10 +235,10 @@ Must-Have weighs twice an optional requirement.
 python -m unittest discover -s tests -p "test_*.py"
 ```
 
-155 tests covering email processing, attachment download (PDF and DOCX), text
+179 tests covering the automated workflow, email processing, attachment download (PDF and DOCX), text
 extraction, job description handling, JSON validation, AI extraction, rule
 based matching, embeddings, cosine similarity, Must-Have filtering and
-ranking. They use a fake Gmail service and a fake LLM, so they need neither
+ranking. They use a fake Gmail service, a fake LLM and temporary folders, so they need neither
 credentials nor Ollama. The matching tests load the real embedding model
 (downloaded once, about 90 MB).
 

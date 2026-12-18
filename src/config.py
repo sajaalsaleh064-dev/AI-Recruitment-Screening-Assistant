@@ -23,6 +23,9 @@ MIN_CV_TEXT_CHARS = int(os.getenv("MIN_CV_TEXT_CHARS", "50"))
 # The job description (free text) and its structured list of requirements.
 JOB_DESCRIPTION_PATH = os.getenv("JOB_DESCRIPTION_PATH", "job/job_description.txt")
 JOB_REQUIREMENTS_PATH = os.getenv("JOB_REQUIREMENTS_PATH", "job/job_requirements.json")
+# Folder with one requirements file (*.json) per open job. Incoming CVs are
+# linked to one of these jobs.
+JOB_DIR = os.getenv("JOB_DIR", "job")
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.1")
 # Address of the local Ollama server.
 OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://localhost:11434")
@@ -41,6 +44,12 @@ SIMILARITY_RELEVANT = float(os.getenv("SIMILARITY_RELEVANT", "0.40"))
 MUST_HAVE_WEIGHT = float(os.getenv("MUST_HAVE_WEIGHT", "2"))
 # Where the final screening report is saved (ignored by git).
 REPORT_PATH = os.getenv("REPORT_PATH", "data/output/screening_report.json")
+# The automated workflow saves one report per job here (<job_id>.json) ...
+REPORTS_DIR = os.getenv("REPORTS_DIR", "data/output/reports")
+# ... and a summary of the last run (counts, skipped files, errors).
+RUN_SUMMARY_PATH = os.getenv("RUN_SUMMARY_PATH", "data/output/last_run.json")
+# How many emails one run reads from Gmail at most.
+MAX_EMAILS_PER_RUN = int(os.getenv("MAX_EMAILS_PER_RUN", "50"))
 
 # Read-only access to Gmail: the app can read emails but never send or delete.
 GMAIL_SCOPES = ["https://www.googleapis.com/auth/gmail.readonly"]

@@ -5,6 +5,17 @@ Two files describe a job:
     job/job_description.txt    the advert as free text (what HR writes)
     job/job_requirements.json  the same requirements as a structured list
 
+The requirements file may also contain:
+    job_id       short unique name such as "python-developer"
+                 (if missing, the file name is used)
+    keywords     words that identify an application for this job in the
+                 email subject or body, e.g. ["python developer"]
+                 (the job title is always used as a keyword too)
+
+Several jobs can be open at once: put one requirements file per job in the
+job folder (JOB_DIR). The automated workflow links every incoming CV to one
+of them (see job_for_email).
+
 Each structured requirement has:
     id           short name such as "R1"
     category     skill / experience / education / language / certification
@@ -22,8 +33,9 @@ Review Must-Haves     :  python -m src.job_description --review
 import json
 import logging
 import os
+import re
 
-from src.config import JOB_DESCRIPTION_PATH, JOB_REQUIREMENTS_PATH
+from src.config import JOB_DESCRIPTION_PATH, JOB_DIR, JOB_REQUIREMENTS_PATH
 
 logger = logging.getLogger(__name__)
 
@@ -65,6 +77,13 @@ def validate_job(job):
         raise JobDescriptionError('Job file must contain a "requirements" list')
     if not job["requirements"]:
         raise JobDescriptionError("Job file has no requirements")
+    job_id = job.get("job_id")
+    if job_id is not None and (not isinstance(job_id, str) or not job_id.strip()):
+        raise JobDescriptionError('"job_id" must be non-empty text')
+    keywords = job.get("keywords")
+    if keywords is not None and (not isinstance(keywords, list) or not all(
+            isinstance(k, str) and k.strip() for k in keywords)):
+        raise JobDescriptionError('"keywords" must be a list of non-empty texts')
 
     seen_ids = set()
     for position, item in enumerate(job["requirements"], start=1):
@@ -104,9 +123,84 @@ def load_job(path=JOB_REQUIREMENTS_PATH):
     return validate_job(job)
 
 
+def _job_id_from_path(path):
+    stem = os.path.splitext(os.path.basename(path))[0]
+    return re.sub(r"[^a-z0-9]+", "-", stem.lower()).strip("-") or "job"
+
+
+def load_jobs(job_dir=JOB_DIR):
+    """Load every open job: one requirements file (*.json) per job.
+
+    Returns a list of validated jobs, each with a "job_id". A broken file
+    is skipped with a warning so the other jobs can still be screened.
+    Raises JobDescriptionError only when no valid job is found at all.
+    """
+    if not os.path.isdir(job_dir):
+        raise JobDescriptionError(f"Job folder not found: {job_dir}")
+    jobs, seen = [], set()
+    for name in sorted(os.listdir(job_dir)):
+        if not name.endswith(".json"):
+            continue
+        path = os.path.join(job_dir, name)
+        try:
+            job = load_job(path)
+        except JobDescriptionError as e:
+            logger.warning("Skipping job file %s: %s", path, e)
+            continue
+        job.setdefault("job_id", _job_id_from_path(path))
+        if job["job_id"] in seen:
+            logger.warning("Skipping job file %s: job_id %r is used twice",
+                           path, job["job_id"])
+            continue
+        seen.add(job["job_id"])
+        job["source_file"] = path
+        jobs.append(job)
+    if not jobs:
+        raise JobDescriptionError(f"No valid job requirements file in {job_dir}")
+    return jobs
+
+
+# ---------------------------------------------------------------------------
+# Linking an application to a job
+# ---------------------------------------------------------------------------
+def job_keywords(job):
+    """The phrases that identify an application for this job."""
+    words = [job.get("job_title") or ""] + list(job.get("keywords") or [])
+    return [w.strip() for w in words if w and w.strip()]
+
+
+def _mentions(text, phrase):
+    return re.search(rf"(?<!\w){re.escape(phrase.lower())}(?!\w)", text.lower()) is not None
+
+
+def job_for_email(subject, body, jobs, filenames=()):
+    """Decide which open job an application is for.
+
+    Returns (job or None, reason). The subject is checked first because
+    candidates usually name the position there; then the body and the
+    attachment names. When nothing names a job and only one job is open,
+    that job is used. When it stays unclear, None is returned and HR has
+    to link the CV by hand: the program never guesses between two jobs.
+    """
+    places = [("subject", subject or ""), ("email body", body or ""),
+              ("attachment name", " ".join(filenames).replace("_", " "))]
+    for place, text in places:
+        found = [job for job in jobs
+                 if any(_mentions(text, k) for k in job_keywords(job))]
+        if len(found) == 1:
+            return found[0], f"The {place} mentions '{found[0].get('job_title')}'"
+        if len(found) > 1:
+            titles = ", ".join(str(j.get("job_title")) for j in found)
+            return None, f"The {place} mentions several jobs ({titles}); HR must choose"
+    if len(jobs) == 1:
+        return jobs[0], "Only one job is open"
+    return None, "No open job is mentioned in the email; HR must choose"
+
+
 def save_job(job, path=JOB_REQUIREMENTS_PATH):
     """Validate and write the structured requirements file."""
     validate_job(job)
+    job = {k: v for k, v in job.items() if k != "source_file"}  # runtime only
     folder = os.path.dirname(path)
     if folder:
         os.makedirs(folder, exist_ok=True)

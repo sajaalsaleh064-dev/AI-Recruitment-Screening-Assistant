@@ -13,6 +13,7 @@ with a status ("saved", "skipped" or "failed") and a reason.
 """
 import base64
 import binascii
+import hashlib
 import io
 import logging
 import os
@@ -147,6 +148,7 @@ def save_cv_attachments(service, email, dest_dir=CV_DOWNLOAD_DIR):
         status "saved"   -> file is on disk at result["path"]
         status "skipped" -> unsupported file type (ignored on purpose)
         status "failed"  -> download error or corrupted file
+                            (retryable=True when the problem is temporary)
     An email without attachments returns an empty list.
     """
     results = []
@@ -165,6 +167,11 @@ def save_cv_attachments(service, email, dest_dir=CV_DOWNLOAD_DIR):
             "path": None,
             "status": "failed",
             "reason": "",
+            # True only for temporary problems (network, disk): the email is
+            # then tried again on the next run instead of being marked done.
+            "retryable": False,
+            # Fingerprint of the file content, used to spot the same CV twice.
+            "sha256": None,
         }
         results.append(result)
 
@@ -177,6 +184,7 @@ def save_cv_attachments(service, email, dest_dir=CV_DOWNLOAD_DIR):
             data = download_attachment(service, email["message_id"], attachment)
         except (HttpError, ValueError, binascii.Error) as e:
             result["reason"] = f"Download failed: {e}"
+            result["retryable"] = True
             logger.error("%s: %s", attachment["filename"], result["reason"])
             continue
 
@@ -196,10 +204,12 @@ def save_cv_attachments(service, email, dest_dir=CV_DOWNLOAD_DIR):
                 f.write(data)
         except OSError as e:
             result["reason"] = f"Could not save file: {e}"
+            result["retryable"] = True
             logger.error("%s: %s", attachment["filename"], result["reason"])
             continue
 
-        result.update(status="saved", path=path, reason=f"{reason}, {len(data)} bytes")
+        result.update(status="saved", path=path, reason=f"{reason}, {len(data)} bytes",
+                      sha256=hashlib.sha256(data).hexdigest())
         logger.info("Saved %s", path)
 
     return results

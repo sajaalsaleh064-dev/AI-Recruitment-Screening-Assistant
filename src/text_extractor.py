@@ -181,6 +181,7 @@ def build_cv_record(download_result):
         "cv_file": download_result["path"],
         "original_filename": download_result.get("filename", ""),
         "file_type": download_result["file_type"],
+        "cv_sha256": download_result.get("sha256"),
         "extraction": {
             "status": extraction["status"],
             "reason": extraction["reason"],
@@ -204,14 +205,28 @@ def save_cv_record(record, dest_dir=EXTRACTED_DIR):
 
 
 def load_cv_records(source_dir=EXTRACTED_DIR):
-    """Read every stored record (used by the AI steps later)."""
+    """Read every stored record (used by the AI steps later).
+
+    A damaged record file is skipped with a warning, so one broken file
+    cannot stop the screening of all the other candidates.
+    """
     records = []
     if not os.path.isdir(source_dir):
         return records
     for name in sorted(os.listdir(source_dir)):
-        if name.endswith(".json"):
-            with open(os.path.join(source_dir, name), "r", encoding="utf-8") as f:
-                records.append(json.load(f))
+        if not name.endswith(".json"):
+            continue
+        path = os.path.join(source_dir, name)
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                record = json.load(f)
+        except (OSError, json.JSONDecodeError) as e:
+            logger.warning("Skipping unreadable record %s: %s", path, e)
+            continue
+        if not isinstance(record, dict) or "cv_file" not in record:
+            logger.warning("Skipping %s: not a CV record", path)
+            continue
+        records.append(record)
     return records
 
 

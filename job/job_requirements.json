@@ -1,5 +1,7 @@
 {
+  "job_id": "python-developer",
   "job_title": "Python Developer",
+  "keywords": ["python developer", "python engineer", "backend developer"],
   "requirements": [
     {"id": "R1", "category": "skill", "requirement": "Strong Python programming skills", "must_have": true},
     {"id": "R2", "category": "skill", "requirement": "Experience building REST APIs with Flask or FastAPI", "must_have": true},
