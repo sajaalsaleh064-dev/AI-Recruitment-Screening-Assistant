@@ -22,6 +22,9 @@ Gmail (read-only)
   -> one report per job for HR   data/output/reports/<job_id>.json
 
 All of it runs as one automated workflow:   src/pipeline.py  (python main.py)
+  -> SQLite database             src/storage.py        (data/output/screening.db)
+  -> REST API                    src/api.py            (FastAPI + Uvicorn)
+  -> HR interface                ui/Home.py             (Streamlit, calls the API)
 ```
 
 ## Technologies
@@ -32,6 +35,10 @@ All of it runs as one automated workflow:   src/pipeline.py  (python main.py)
 | CV text | pypdf (PDF), python-docx (DOCX) |
 | Information extraction | Ollama with a local LLM (`llama3.1`), structured JSON output |
 | Semantic matching | Sentence Transformers `all-MiniLM-L6-v2`, cosine similarity |
+| Storage | SQLite, pandas (tables and CSV) |
+| Backend API | FastAPI, Pydantic (validation), Uvicorn |
+| User interface | Streamlit (multi-page), requests, pandas |
+| Testing | unittest, FastAPI TestClient, Streamlit AppTest |
 | Configuration | `.env` file (python-dotenv) |
 
 ## Project structure
@@ -58,8 +65,16 @@ src/
   storage.py                SQLite database: jobs, candidates, results, HR decisions
   pipeline.py               automated workflow: all steps joined, job linking,
                             duplicate CVs, error handling, run summary
+  api.py                    FastAPI backend: jobs, screening, candidates, decisions
+ui/
+  Home.py                   Streamlit home page: start screening, statistics
+  pages/                    Create Job, Requirements, Candidates, Candidate Details
+  api_client.py             calls the API with requests (one place for errors)
+  common.py                 shared page helpers and labels
 tests/
   test_*.py                 automated tests (run offline)
+  test_api.py               API endpoints (valid and invalid input) + full workflow
+  test_ui.py                every Streamlit page against a running API
   live_extraction_check.py  runs the real LLM on the sample data
   sample_candidates.py      three fictional candidates for the tests
   sample_data/              sample CVs and a second job description
@@ -130,6 +145,72 @@ One run of the automated workflow (`src/pipeline.py`):
    candidate and requirement result in the SQLite database
    `data/output/screening.db` (see "Saved results" below).
 6. **Saves a run summary** in `data/output/last_run.json` and prints it.
+
+## Running the application (API + interface)
+
+HR normally works in the browser. Open **two terminals** in the project folder
+(both with the virtual environment activated):
+
+```powershell
+# Terminal 1 - the backend API
+uvicorn src.api:app --reload
+```
+
+```powershell
+# Terminal 2 - the HR interface
+streamlit run ui/Home.py
+```
+
+The interface opens at <http://localhost:8501>. The API's interactive
+documentation, where every endpoint can be tried, is at
+<http://127.0.0.1:8000/docs>. Ollama must be running for job creation and CV
+analysis.
+
+### The interface (Streamlit)
+
+| Page | What HR does there |
+|---|---|
+| **Home** | Start the CV screening (Gmail on/off, max emails, shortlist size), see the last run and the statistics per job |
+| **Create Job** | Paste a job description; the AI extracts the requirements |
+| **Requirements** | Review the extracted requirements and tick the Must-Haves |
+| **Candidates** | Ranked table per job, filter by group or shortlist, download as CSV, click a row to open it |
+| **Candidate Details** | Contact data, score, missing Must-Haves, every requirement with its evidence from the CV, extracted CV information, download of the original CV, and the decision **Shortlist / Review Later / Reject** with a note |
+
+The pages never touch files or the database themselves: they call the API with
+`requests` (`ui/api_client.py`). Set `API_URL` in `.env` if the API runs
+elsewhere.
+
+### The API (FastAPI)
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| GET | `/health` | Is the API running, how many jobs are open |
+| GET | `/jobs` | Open jobs with requirements and candidate counts |
+| POST | `/jobs` | Create a job from a description (AI extraction), or with your own requirements |
+| GET | `/jobs/{job_id}` | One job |
+| PUT | `/jobs/{job_id}/must-haves` | Choose the Must-Have requirements |
+| GET | `/jobs/{job_id}/candidates` | Ranked candidates, `?group=qualified\|needs_review\|not_qualified&shortlisted=true` |
+| GET | `/jobs/{job_id}/statistics` | Counts per group, shortlist and HR decision |
+| POST | `/screening` | Run the workflow: Gmail -> CVs -> AI -> matching -> ranking -> database |
+| GET | `/screening/last` | Summary of the last run |
+| GET | `/candidates/{id}` | Candidate with every requirement result and its evidence |
+| GET | `/candidates/{id}/cv` | Download the original CV file |
+| PUT | `/candidates/{id}/decision` | `pending`, `shortlist`, `review_later` or `reject`, with a note |
+
+Requests and responses are validated with Pydantic. Errors are answered with a
+clear message instead of a crash:
+
+| Status | When |
+|---|---|
+| 404 | Unknown job or candidate, no run yet, CV file missing |
+| 409 | A job with this id already exists |
+| 422 | Invalid input: missing title, description too short, unknown category or decision, unknown requirement id, no open job to screen |
+| 503 | Ollama is not running when a job description must be analysed |
+| 500 | The screening failed unexpectedly (message included; the API keeps running) |
+
+The API reuses the functions of the earlier steps (`ai_extraction`,
+`job_description`, `pipeline`, `storage`), so the command line (`python
+main.py`) and the interface always give the same results.
 
 ### Linking a CV to the right job
 
@@ -302,7 +383,16 @@ Everything the user interface needs is kept in one SQLite file,
 python -m unittest discover -s tests -p "test_*.py"
 ```
 
-236 tests covering the automated workflow, saving and loading results, final matching against two job
+Only the API and the interface:
+
+```powershell
+python -m unittest tests.test_api tests.test_ui -v
+```
+
+About 270 tests covering the API endpoints with valid and invalid input
+(FastAPI TestClient), the full workflow from a new job description through
+Gmail collection, screening and ranking to HR's decision, every Streamlit
+page against a running API (Streamlit AppTest), the automated workflow, saving and loading results, final matching against two job
 descriptions, filtering, ranking and the shortlist, email processing, attachment download (PDF and DOCX), text
 extraction, job description handling, JSON validation, AI extraction, rule
 based matching, embeddings, cosine similarity, Must-Have filtering and
@@ -334,8 +424,9 @@ All names, companies and CVs in this repository are fictional test data.
 
 ## Security and privacy
 
-- `credentials.json`, `token.json`, `.env` and everything under `data/` are
-  listed in `.gitignore`. Never commit them.
+- `credentials.json`, `token.json`, `.env`, the database (`*.db`) and the CVs
+  and results under `data/` are listed in `.gitignore`. Never commit them.
+  Check before pushing: `git status` must not show any of them.
 - Gmail access is read-only.
 - CVs are processed locally: the LLM (Ollama) and the embedding model both run
   on your own computer, so candidate data is not sent to an AI service.
@@ -353,7 +444,10 @@ All names, companies and CVs in this repository are fictional test data.
   "Partially Meets"; the quoted evidence makes these easy to spot.
 - The similarity thresholds were tuned on the sample CVs. Adjust them in
   `.env` (`SIMILARITY_MEETS`, `SIMILARITY_PARTIAL`, `SIMILARITY_RELEVANT`).
-- The LLM takes 30-60 seconds per document on a laptop.
+- The LLM takes 30-60 seconds per document on a laptop, so a screening of
+  many new CVs keeps the "Start screening" button busy for minutes.
+- The API has no login: run it on your own computer only (the default
+  `127.0.0.1`), not on a public server.
 
 ## Troubleshooting
 
@@ -363,6 +457,9 @@ All names, companies and CVs in this repository are fictional test data.
 | `Error 403: access_denied` at login | Add your address under OAuth consent screen -> Test users. |
 | `invalid_grant` after about a week | Delete `token.json` and run again (test-mode tokens expire). |
 | `No new application emails found` | Loosen `GMAIL_QUERY` in `.env`, or delete `data/processed_ids.json`. |
+| `Cannot reach the API at http://127.0.0.1:8000` (interface) | Start the API first: `uvicorn src.api:app --reload`. |
+| `The AI model is not available` (creating a job) | Start Ollama; or add the requirements by hand through `POST /jobs`. |
+| `streamlit` / `uvicorn` not recognised | Activate the virtual environment and run `pip install -r requirements.txt`. |
 | `Cannot reach Ollama` | Start the Ollama app or run `ollama serve`. |
 | `Model 'llama3.1' is not downloaded` | Run `ollama pull llama3.1`. |
 | `running scripts is disabled` (PowerShell) | `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` |

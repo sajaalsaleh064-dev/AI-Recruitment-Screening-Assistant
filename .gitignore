@@ -2,6 +2,8 @@
 .env
 credentials.json
 token.json
+client_secret*.json
+.streamlit/secrets.toml
 
 # --- Python ---
 venv/
@@ -13,6 +15,7 @@ __pycache__/
 data/cvs/
 data/processed_ids.json
 data/output/
+*.db
 
 # --- Editor / OS ---
 .vscode/
