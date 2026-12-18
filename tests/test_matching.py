@@ -106,12 +106,18 @@ class PartialCandidateTests(MatchingTestCase):
         self.results = by_id(self.match(sc.partial()))
 
     def test_different_wording_is_matched_by_meaning(self):
-        # "Python scripting" for "Strong Python programming skills",
-        # "GitHub" for "Git for version control": no shared keyword rule.
-        for req_id in ("R1", "R4"):
-            self.assertEqual(self.results[req_id]["status"], m.MEETS)
-            self.assertEqual(self.results[req_id]["method"], "semantic")
-            self.assertGreaterEqual(self.results[req_id]["similarity"], 0.55)
+        # "Python scripting" for "Strong Python programming skills":
+        # no shared keyword rule, matched by meaning.
+        r1 = self.results["R1"]
+        self.assertEqual(r1["status"], m.MEETS)
+        self.assertEqual(r1["method"], "semantic")
+        self.assertGreaterEqual(r1["similarity"], 0.55)
+
+    def test_other_name_for_a_skill_is_matched_by_rule(self):
+        # Step 10: "GitHub" is a known other name that shows "Git".
+        r4 = self.results["R4"]
+        self.assertEqual(r4["status"], m.MEETS)
+        self.assertEqual(r4["method"], "rule")
 
     def test_loosely_related_skill_is_partial(self):
         r3 = self.results["R3"]  # has MySQL, requirement names SQL / PostgreSQL
@@ -241,6 +247,7 @@ class CandidateLevelTests(MatchingTestCase):
                 self.assertTrue(result["evidence"])
                 self.assertTrue(result["explanation"])
                 self.assertIn(result["method"], ("rule", "semantic", "rule+semantic"))
+                self.assertFalse(result["needs_manual_check"])
 
     def test_report_text_contains_result_reason_and_evidence(self):
         text = m.format_match(self.match(sc.partial()))

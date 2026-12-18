@@ -1,0 +1,15 @@
+{
+  "job_id": "data-analyst",
+  "job_title": "Data Analyst",
+  "keywords": ["data analyst"],
+  "requirements": [
+    {"id": "R1", "category": "skill", "requirement": "Advanced Excel and SQL", "must_have": true},
+    {"id": "R2", "category": "skill", "requirement": "Experience with Power BI or Tableau dashboards", "must_have": true},
+    {"id": "R3", "category": "experience", "requirement": "Minimum 3 years of experience in data analysis", "must_have": true, "min_years": 3},
+    {"id": "R4", "category": "education", "requirement": "Bachelor's degree in Statistics, Mathematics or Computer Science", "must_have": true},
+    {"id": "R5", "category": "language", "requirement": "Fluent English", "must_have": true},
+    {"id": "R6", "category": "skill", "requirement": "Python with pandas", "must_have": false},
+    {"id": "R7", "category": "certification", "requirement": "Microsoft Power BI Data Analyst Associate certification", "must_have": false},
+    {"id": "R8", "category": "language", "requirement": "French", "must_have": false}
+  ]
+}

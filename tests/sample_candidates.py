@@ -102,3 +102,24 @@ def unreadable():
     record.update(cv_text="", cv_info=None, original_filename="scanned_cv.pdf",
                   extraction={"status": "empty"})
     return record
+
+
+def analyst():
+    """A data analyst: meets the Data Analyst job, not the Python Developer job."""
+    return _record("cv_analyst.txt", "Hala Nasser", "hala.nasser.test@example.com", {
+        "name": "Hala Nasser",
+        "skills": ["SQL", "Microsoft Excel", "Power Query", "Power BI", "Python", "pandas",
+                   "data cleaning", "reporting"],
+        "work_experience": [
+            {"job_title": "Data Analyst", "company": "Olive Retail Group",
+             "start_date": "Jan 2021", "end_date": "Present",
+             "description": "Built Power BI dashboards and wrote SQL queries for data "
+                            "analysis of pricing and stock."},
+        ],
+        "stated_years_experience": 5,
+        "education": [{"degree": "Bachelor of Science", "field": "Statistics",
+                       "institution": "Hashemite University", "year": "2020"}],
+        "languages": [{"language": "Arabic", "level": "native"},
+                      {"language": "English", "level": "fluent"}],
+        "certifications": ["Microsoft Power BI Data Analyst Associate (PL-300)"],
+    })

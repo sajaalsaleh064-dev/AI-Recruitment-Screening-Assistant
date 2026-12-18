@@ -1,0 +1,24 @@
+Hala Nasser
+DATA ANALYST
+Zarqa, Jordan | hala.nasser.test@example.com | +962 7 9000 4444
+
+SUMMARY
+Data analyst with 5 years of experience turning retail sales data into reports and dashboards.
+
+SKILLS
+Analysis: SQL, Microsoft Excel (advanced: pivot tables, Power Query), Power BI, Python, pandas
+Other: data cleaning, reporting, presentation
+
+EXPERIENCE
+Data Analyst | Olive Retail Group | Amman, Jordan | Jan 2021 - Present
+- Built Power BI dashboards for 40 stores and automated weekly sales reports.
+- Wrote SQL queries and Excel models for data analysis of pricing and stock.
+
+EDUCATION
+Bachelor of Science in Statistics | Hashemite University | 2020
+
+LANGUAGES
+Arabic (native), English (fluent)
+
+CERTIFICATIONS
+Microsoft Power BI Data Analyst Associate (PL-300), 2022

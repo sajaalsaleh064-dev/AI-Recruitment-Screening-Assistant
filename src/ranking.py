@@ -62,6 +62,7 @@ def classify(outcome):
         "partial_must_haves": [],
         "summary": outcome["summary"],
         "results": outcome["results"],
+        "similarity_method": outcome.get("similarity_method"),
     }
     if not outcome["analysed"]:
         candidate["group"] = NEEDS_REVIEW
@@ -69,8 +70,10 @@ def classify(outcome):
         return candidate
 
     must_haves = [r for r in outcome["results"] if r["must_have"]]
-    failed = [r for r in must_haves if r["status"] == NOT_MET]
-    partial = [r for r in must_haves if r["status"] == PARTIAL]
+    # A Must-Have that could not be evaluated is not "missing": HR checks it.
+    manual = [r for r in must_haves if r.get("needs_manual_check")]
+    failed = [r for r in must_haves if r["status"] == NOT_MET and r not in manual]
+    partial = [r for r in must_haves if r["status"] == PARTIAL] + manual
     candidate["score"] = calculate_score(outcome["results"])
     candidate["failed_must_haves"] = [r["requirement_id"] for r in failed]
     candidate["partial_must_haves"] = [r["requirement_id"] for r in partial]
@@ -90,7 +93,8 @@ def classify(outcome):
         candidate["group"] = NEEDS_REVIEW
         candidate["explanation"] = (
             f"No Must-Have is missing, but {len(partial)} of {len(must_haves)} "
-            f"are only partially met and need a human decision: {listed(partial)}.")
+            f"are only partially met or could not be checked automatically, and "
+            f"need a human decision: {listed(partial)}.")
     else:
         candidate["group"] = QUALIFIED
         optional = [r for r in outcome["results"] if not r["must_have"]]

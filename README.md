@@ -203,11 +203,30 @@ Rules and semantic similarity are combined:
 
 | Category | Rule | Semantic similarity |
 |---|---|---|
-| Skill | Skill from the CV is named in the requirement | Otherwise the closest skill or sentence by meaning |
+| Skill | Skill from the CV (or another name for it) is named in the requirement; every tool in "Excel and SQL" must be found | Otherwise the closest skill or sentence by meaning |
 | Experience | Years of related jobs vs. the minimum | Decides which jobs are related |
 | Education | Degree level (diploma < bachelor < master < PhD) | Decides whether the field matches |
 | Language | Language listed, level compared | - |
 | Certification | Certificate named in the requirement | Otherwise the closest certificate |
+
+Each requirement is evaluated separately, and the finalised matching adds:
+
+- **Other names for skills**: "Postgres" counts as "PostgreSQL", "GitHub" shows
+  "Git", "MS Excel" counts as "Excel" (list in `SKILL_ALIASES`, `src/matching.py`).
+- **Requirements with several tools**: "Advanced Excel and SQL" is only met when
+  both are found; with SQL alone the result is "Partially Meets" and the
+  explanation says "No evidence found for: Advanced Excel". Alternatives joined
+  by "or" ("Power BI or Tableau") need only one of them.
+- **Unmet Must-Haves per candidate**: every match lists `unmet_must_haves`
+  (no evidence), `partial_must_haves` (HR decides) and `manual_must_haves`
+  (could not be evaluated), each with its explanation, plus
+  `all_must_haves_met`.
+- **Errors**: if one requirement cannot be evaluated, it is marked for HR to
+  check by hand and the other requirements are still checked. Such a
+  requirement never counts as a missing Must-Have.
+- **Offline fallback**: if the embedding model cannot be loaded (for example no
+  internet on the first run), a keyword-based similarity is used and the
+  report says so (`similarity_method`). Results are less accurate in this mode.
 
 Candidates are then placed in three groups:
 
@@ -235,7 +254,8 @@ Must-Have weighs twice an optional requirement.
 python -m unittest discover -s tests -p "test_*.py"
 ```
 
-179 tests covering the automated workflow, email processing, attachment download (PDF and DOCX), text
+201 tests covering the automated workflow, final matching against two job
+descriptions, email processing, attachment download (PDF and DOCX), text
 extraction, job description handling, JSON validation, AI extraction, rule
 based matching, embeddings, cosine similarity, Must-Have filtering and
 ranking. They use a fake Gmail service, a fake LLM and temporary folders, so they need neither
@@ -256,6 +276,12 @@ Sample candidates (`tests/sample_data/`), against the Python Developer job:
 | Omar Khalil (partial) | 4 | 6 | 2 | Needs further review |
 | Rana Mansour (weak) | 1 | 0 | 11 | Does not meet Must-Haves |
 
+A second job (`tests/sample_data/job_data_analyst.json`) and a fourth CV
+(Hala Nasser, data analyst) check that the same candidates are judged
+differently for a different job: against the Data Analyst job only Hala meets
+every Must-Have, while Layla gets "Partially Meets" for "Advanced Excel and
+SQL" (no Excel) and "Does Not Meet" for Power BI / Tableau.
+
 All names, companies and CVs in this repository are fictional test data.
 
 ## Security and privacy
@@ -269,6 +295,9 @@ All names, companies and CVs in this repository are fictional test data.
   before saving (real PDF header / real DOCX archive, 10 MB limit).
 
 ## Known limitations
+
+- The keyword fallback used without the embedding model does not understand
+  meaning ("version control" vs "GitHub"); install the model for real use.
 
 - Scanned PDFs have no text layer and are flagged for manual review (no OCR).
 - Old `.doc` files are not supported, only `.docx`.

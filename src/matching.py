@@ -25,6 +25,17 @@ Every result carries evidence: lines copied directly from the CV. A result
 without evidence is always "Does Not Meet" with "No evidence found".
 Nothing here rejects anyone: the output is information for HR to review.
 
+Finalised matching (Step 10) adds:
+- common alternative names for skills ("Postgres" = "PostgreSQL",
+  "GitHub" shows "Git", "MS Excel" = "Excel", ...)
+- requirements that name several tools ("Advanced Excel and SQL") are only
+  fully met when every tool is found; otherwise "Partially Meets"
+- the Must-Have requirements that are not satisfied are listed per candidate
+- a requirement that cannot be evaluated (unexpected error) is flagged for
+  HR to check by hand instead of stopping the whole candidate
+- when the embedding model cannot be loaded (for example no internet on the
+  first run), a simple keyword-based similarity is used and this is shown
+
 Run on the stored CVs:  python -m src.matching
 """
 import logging
@@ -52,6 +63,38 @@ INTENT_PATTERN = re.compile(
 # Words in the CV that mark a skill as only basic.
 BASIC_WORDS = r"(?:basic|basics|beginner|elementary|familiar|learning|introductory)"
 
+# Other names for the same skill. A candidate skill on the left also counts
+# as the skill on the right (rule-based, so the result is easy to explain).
+SKILL_ALIASES = {
+    "postgres": ["postgresql"], "postgresql": ["postgres"],
+    "js": ["javascript"], "javascript": ["js"],
+    "ts": ["typescript"], "typescript": ["ts"],
+    "k8s": ["kubernetes"], "kubernetes": ["k8s"],
+    "ml": ["machine learning"], "machine learning": ["ml"],
+    "ms excel": ["excel"], "microsoft excel": ["excel"], "excel": ["microsoft excel"],
+    "microsoft power bi": ["power bi"], "powerbi": ["power bi"],
+    "amazon web services": ["aws"], "aws": ["amazon web services"],
+    "google cloud platform": ["gcp", "google cloud"], "gcp": ["google cloud"],
+    "microsoft azure": ["azure"],
+    "github": ["git"], "gitlab": ["git"], "bitbucket": ["git"],
+    "restful apis": ["rest apis", "rest api"], "rest api": ["rest apis"],
+    "node": ["node.js"], "nodejs": ["node.js"], "node.js": ["nodejs"],
+    "sklearn": ["scikit-learn"], "scikit-learn": ["sklearn"],
+    "english language": ["english"],
+}
+
+# Tool and technology names. When a requirement joins several of them with
+# "and" or commas, each one is checked separately.
+TECH_TERMS = (
+    "python", "sql", "excel", "power bi", "tableau", "pandas", "numpy",
+    "java", "javascript", "typescript", "c++", "c#", "golang", "rust", "php", "ruby",
+    "kotlin", "swift", "html", "css", "react", "angular", "vue", "node.js",
+    "django", "flask", "fastapi", "spring", "docker", "kubernetes", "aws", "azure",
+    "gcp", "git", "linux", "postgresql", "mysql", "mongodb", "redis", "spark",
+    "hadoop", "airflow", "jira", "figma", "photoshop", "illustrator", "pytest",
+    "scikit-learn", "tensorflow", "pytorch", "looker", "sas", "spss", "vba",
+)
+
 DEGREE_LEVELS = [  # (level number, name, pattern), highest level first
     (4, "PhD", r"\b(ph\.?\s?d|doctorate|doctoral)\b"),
     (3, "Master's", r"\b(master'?s?|m\.?\s?sc|msc|m\.?s\.?c?|mba|m\.?eng|m\.?a)\b"),
@@ -76,36 +119,107 @@ class Embedder:
     every text is remembered so it is never embedded twice.
     """
 
-    def __init__(self, model_name=EMBEDDING_MODEL):
+    def __init__(self, model_name=EMBEDDING_MODEL, allow_fallback=False):
         self.model_name = model_name
+        self.allow_fallback = allow_fallback
+        self.fallback = None          # KeywordEmbedder when the model failed
+        self.fallback_reason = None
         self._model = None
         self._cache = {}
+
+    @property
+    def description(self):
+        if self.fallback:
+            return (f"keyword similarity (embedding model unavailable: "
+                    f"{self.fallback_reason})")
+        return f"embeddings ({self.model_name})"
+
+    def _load_model(self):
+        # Imported here because loading PyTorch is slow.
+        from sentence_transformers import SentenceTransformer
+        logger.info("Loading embedding model %s ...", self.model_name)
+        self._model = SentenceTransformer(self.model_name)
 
     def encode(self, texts):
         """Return one vector (384 numbers for all-MiniLM-L6-v2) per text."""
         texts = list(texts)
+        if self.fallback:
+            return self.fallback.encode(texts)
         missing = [t for t in dict.fromkeys(texts) if t not in self._cache]
         if missing:
             if self._model is None:
-                # Imported here because loading PyTorch is slow.
-                from sentence_transformers import SentenceTransformer
-                logger.info("Loading embedding model %s ...", self.model_name)
-                self._model = SentenceTransformer(self.model_name)
+                try:
+                    self._load_model()
+                except Exception as e:  # not installed, no internet, broken download
+                    if not self.allow_fallback:
+                        raise
+                    self.fallback_reason = f"{type(e).__name__}: {e}"[:200]
+                    self.fallback = KeywordEmbedder()
+                    logger.warning("Embedding model could not be loaded (%s). Using "
+                                   "keyword similarity instead; results are less "
+                                   "accurate.", self.fallback_reason)
+                    return self.fallback.encode(texts)
             vectors = self._model.encode(missing, show_progress_bar=False)
             for text, vector in zip(missing, vectors):
                 self._cache[text] = np.asarray(vector, dtype=float)
         return [self._cache[t] for t in texts]
 
 
-_default_embedder = None
+class KeywordEmbedder:
+    """Simple offline stand-in for the embedding model.
+
+    Each text becomes a vector of word and two-word counts, hashed into a
+    fixed number of positions, so cosine similarity measures shared words.
+    It does not understand meaning ("GitHub" vs "version control"), which is
+    why it is only used when the real model cannot be loaded.
+    """
+    description = "keyword similarity"
+    SIZE = 2048
+    STOP_WORDS = {"a", "an", "the", "and", "or", "of", "in", "with", "for", "to",
+                  "at", "on", "as", "such", "least", "good", "strong", "experience",
+                  "knowledge", "skills", "years", "year"}
+
+    # Word endings removed so "developer" and "development" both become
+    # "develop", and "analyst" and "analysis" both become "analys".
+    SUFFIXES = (("ysis", "ys"), ("yst", "ys"), ("ments", ""), ("ment", ""),
+                ("ers", ""), ("er", ""), ("ing", ""), ("ists", ""), ("ist", ""),
+                ("ies", "y"), ("es", ""), ("s", ""))
+
+    @classmethod
+    def stem(cls, word):
+        for suffix, replacement in cls.SUFFIXES:
+            if word.endswith(suffix) and len(word) - len(suffix) >= 3:
+                return word[: -len(suffix)] + replacement
+        return word
+
+    def encode(self, texts):
+        import hashlib
+        vectors = []
+        for text in texts:
+            words = [self.stem(w) for w in re.findall(r"[a-z0-9+#]+", (text or "").lower())
+                     if w not in self.STOP_WORDS]
+            tokens = words + [f"{a} {b}" for a, b in zip(words, words[1:])]
+            vector = np.zeros(self.SIZE)
+            for token in tokens:
+                digest = hashlib.md5(token.encode("utf-8")).digest()
+                vector[int.from_bytes(digest[:4], "little") % self.SIZE] += 1
+            vectors.append(vector)
+        return vectors
 
 
-def get_embedder():
-    """Return one shared Embedder so the model is loaded only once."""
-    global _default_embedder
-    if _default_embedder is None:
-        _default_embedder = Embedder()
-    return _default_embedder
+_shared_embedders = {}
+
+
+def get_embedder(allow_fallback=False):
+    """Return a shared Embedder so the model is loaded only once.
+
+    With allow_fallback=True a keyword similarity is used when the model
+    cannot be loaded, so screening still works offline. Without it, a
+    missing model raises an error (used by the tests of the real model).
+    """
+    if allow_fallback not in _shared_embedders:
+        _shared_embedders[allow_fallback] = Embedder(allow_fallback=allow_fallback)
+    return _shared_embedders[allow_fallback]
 
 
 def cosine_similarity(a, b):
@@ -208,6 +322,28 @@ def _result(requirement, status, explanation, evidence=(), similarity=None, meth
         "similarity": None if similarity is None else round(similarity, 2),
         "method": method,
         "explanation": explanation,
+        "needs_manual_check": False,
+    }
+
+
+def _manual_check_result(requirement, error):
+    """A requirement that could not be evaluated: HR checks it by hand.
+
+    Counted as not met in the score, but never treated as a missing
+    Must-Have, because the program does not know the answer.
+    """
+    return {
+        "requirement_id": requirement["id"],
+        "category": requirement["category"],
+        "requirement": requirement["requirement"],
+        "must_have": requirement["must_have"],
+        "status": NOT_MET,
+        "evidence": [NO_EVIDENCE],
+        "similarity": None,
+        "method": "error",
+        "explanation": (f"Could not be evaluated automatically ({type(error).__name__}: "
+                        f"{error}). HR should check this requirement in the CV."),
+        "needs_manual_check": True,
     }
 
 
@@ -230,14 +366,56 @@ def _semantic_units(profile):
     return list(dict.fromkeys(profile["info"]["skills"] + sentences))
 
 
+def skill_names(skill):
+    """The skill and its other common names ("Postgres" -> also "PostgreSQL")."""
+    return [skill] + SKILL_ALIASES.get(skill.lower().strip(), [])
+
+
+def names_skill(text, skill):
+    """True when the text names this skill or one of its other names."""
+    return any(_contains_term(text, name) for name in skill_names(skill))
+
+
+def requirement_parts(text):
+    """Split "Advanced Excel and SQL" into the tools it asks for, all required.
+
+    Only parts that name a known tool are returned; "or" stays inside a part
+    because it lists alternatives ("Power BI or Tableau" = one part).
+    Returns [] when the requirement does not join several tools.
+    """
+    pieces = re.split(r",|;|\band\b|&|\bas well as\b|\bplus\b", text, flags=re.IGNORECASE)
+    parts = [p.strip() for p in pieces
+             if p.strip() and any(_contains_term(p, term) for term in TECH_TERMS)]
+    return parts if len(parts) >= 2 else []
+
+
+def _part_is_covered(part, skills, usable_text):
+    """A part is covered when a candidate skill names it, or when one of its
+    tool names appears in the CV outside wish statements."""
+    if any(names_skill(part, s) for s in skills):
+        return True
+    terms = [t for t in TECH_TERMS if _contains_term(part, t)]
+    return any(_contains_term(usable_text, t) for t in terms)
+
+
 def match_skill(requirement, profile, embedder):
     text = requirement["requirement"]
     info, lines = profile["info"], profile["lines"]
 
-    # Rule: a skill from the candidate's list is named in the requirement.
-    named = [s for s in info["skills"] if _contains_term(text, s)]
+    # Rule: a skill from the candidate's list (or another name for it) is
+    # named in the requirement.
+    named = [s for s in info["skills"] if names_skill(text, s)]
     evidence = find_evidence(lines, named)
     if named and evidence:
+        parts = requirement_parts(text)
+        usable = "\n".join(line for line in lines if not is_intent_only(line))
+        missing = [p for p in parts if not _part_is_covered(p, info["skills"], usable)]
+        if missing:
+            found = [p for p in parts if p not in missing]
+            return _result(requirement, PARTIAL,
+                           f"The requirement asks for {len(parts)} things. Found in the CV: "
+                           f"{'; '.join(found)}. {NO_EVIDENCE} for: {'; '.join(missing)}.",
+                           evidence)
         only_basic = all(
             re.search(re.escape(s.lower()) + r"\s*\(\s*" + BASIC_WORDS,
                       profile["text"].lower()) for s in named)
@@ -466,23 +644,53 @@ def match_candidate(job, record, embedder=None, today=None):
                            "It needs manual review by HR.")
         return outcome
 
-    embedder = embedder or get_embedder()
+    embedder = embedder or get_embedder(allow_fallback=True)
     profile = {"info": record["cv_info"], "text": record.get("cv_text", ""),
                "lines": cv_lines(record.get("cv_text", ""))}
     for requirement in job["requirements"]:
-        matcher = MATCHERS[requirement["category"]]
-        if requirement["category"] == "experience":
-            result = matcher(requirement, profile, embedder, today or date.today())
-        else:
-            result = matcher(requirement, profile, embedder)
+        # Each requirement is evaluated on its own: an error in one of them
+        # is flagged for HR and the other requirements are still checked.
+        try:
+            matcher = MATCHERS[requirement["category"]]
+            if requirement["category"] == "experience":
+                result = matcher(requirement, profile, embedder, today or date.today())
+            else:
+                result = matcher(requirement, profile, embedder)
+        except Exception as e:
+            logger.exception("Requirement %s could not be evaluated", requirement.get("id"))
+            result = _manual_check_result(requirement, e)
         outcome["results"].append(result)
 
     statuses = [r["status"] for r in outcome["results"]]
     outcome["analysed"] = True
+    outcome["similarity_method"] = getattr(embedder, "description", "embeddings")
     outcome["summary"] = {"meets": statuses.count(MEETS),
                           "partially_meets": statuses.count(PARTIAL),
                           "does_not_meet": statuses.count(NOT_MET)}
+    outcome.update(must_have_check(outcome["results"]))
     return outcome
+
+
+def must_have_check(results):
+    """Which Must-Have requirements are not satisfied, and why.
+
+    unmet_must_haves     "Does Not Meet": no evidence in the CV
+    partial_must_haves   only partially met: HR has to decide
+    manual_must_haves    could not be evaluated: HR checks by hand
+    all_must_haves_met   True only when every Must-Have is fully met
+    """
+    def item(r):
+        return {"requirement_id": r["requirement_id"], "requirement": r["requirement"],
+                "explanation": r["explanation"]}
+
+    must = [r for r in results if r["must_have"]]
+    manual = [r for r in must if r.get("needs_manual_check")]
+    unmet = [r for r in must if r["status"] == NOT_MET and not r.get("needs_manual_check")]
+    partial = [r for r in must if r["status"] == PARTIAL]
+    return {"unmet_must_haves": [item(r) for r in unmet],
+            "partial_must_haves": [item(r) for r in partial],
+            "manual_must_haves": [item(r) for r in manual],
+            "all_must_haves_met": all(r["status"] == MEETS for r in must)}
 
 
 def format_match(outcome):
@@ -501,6 +709,16 @@ def format_match(outcome):
     s = outcome["summary"]
     lines.append(f"\nSummary: {s['meets']} met, {s['partially_meets']} partially met, "
                  f"{s['does_not_meet']} not met")
+    lines.append(f"Similarity: {outcome.get('similarity_method', 'embeddings')}")
+    if outcome.get("all_must_haves_met"):
+        lines.append("All Must-Have requirements are met.")
+    for title, key in (("Must-Have requirements NOT satisfied", "unmet_must_haves"),
+                       ("Must-Have requirements only partially met", "partial_must_haves"),
+                       ("Must-Have requirements HR must check by hand", "manual_must_haves")):
+        if outcome.get(key):
+            lines.append(f"{title}:")
+            lines.extend(f"   - {r['requirement_id']} {r['requirement']}"
+                         for r in outcome[key])
     return "\n".join(lines)
 
 
